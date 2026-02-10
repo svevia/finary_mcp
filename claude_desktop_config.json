@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "finary": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-e", "FINARY_EMAIL",
+        "-e", "FINARY_PASSWORD",
+        "finary-mcp"
+      ],
+      "env": {
+        "FINARY_EMAIL": "your-email@example.com",
+        "FINARY_PASSWORD": "your-password-here"
+      }
+    }
+  }
+}
