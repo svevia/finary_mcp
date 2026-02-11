@@ -1,13 +1,15 @@
 """
 Finary MCP Server — read-only access to your Finary portfolio.
 
-Exposes 6 tools:
-  - signin:      authenticate with MFA (the LLM asks the user for the OTP code)
-  - investments:  investment accounts and their securities
-  - cryptos:      cryptocurrency holdings
-  - real_estates: real estate properties
-  - scpis:        SCPI holdings
-  - fonds_euro:   euro fund holdings
+Exposes 8 tools:
+  - signin:            authenticate with MFA (the LLM asks the user for the OTP code)
+  - holdings_accounts: all accounts (checking, savings, credit cards, loans, investments)
+  - investments:       investment accounts with detailed securities
+  - cryptos:           cryptocurrency holdings
+  - real_estates:      real estate properties
+  - scpis:             SCPI holdings
+  - fonds_euro:        euro fund holdings
+  - portfolio:         complete overview combining all endpoints
 
 Authentication:
   FINARY_EMAIL and FINARY_PASSWORD are passed as env vars.
@@ -34,6 +36,7 @@ from finary_uapi.user_portfolio import (
 from finary_uapi.user_real_estates import get_user_real_estates
 from finary_uapi.user_scpis import get_user_scpis
 from finary_uapi.user_fonds_euro import get_user_fonds_euro
+from finary_uapi.user_holdings_accounts import get_holdings_accounts
 from finary_uapi.constants import JWT_FILENAME
 
 mcp = FastMCP(
@@ -327,6 +330,53 @@ def _simplify_fonds_euro(raw: dict) -> list:
     return funds
 
 
+def _simplify_holdings_accounts(raw: dict) -> dict:
+    """Simplify holdings accounts to essential information only."""
+    items = raw.get("result", [])
+    if not items:
+        return {"accounts": [], "summary": {}}
+
+    accounts = []
+    total_balance = 0
+    by_type = {}
+
+    for item in items:
+        acct_type = item.get("bank_account_type")
+        type_name = acct_type.get("display_name") if acct_type else "Other"
+        type_slug = acct_type.get("name") if acct_type else "other"
+
+        inst = item.get("institution") or item.get("bank")
+        institution_name = inst.get("name") if inst else None
+
+        balance = item.get("balance") or 0
+        total_balance += balance
+
+        # Count by type
+        if type_name not in by_type:
+            by_type[type_name] = {"count": 0, "balance": 0}
+        by_type[type_name]["count"] += 1
+        by_type[type_name]["balance"] += balance
+
+        accounts.append({
+            "id": item.get("id"),
+            "name": item.get("name"),
+            "institution": institution_name,
+            "account_type": type_name,
+            "type_slug": type_slug,
+            "balance": balance,
+            "currency": _currency_code(item),
+        })
+
+    return {
+        "summary": {
+            "total_accounts": len(accounts),
+            "total_balance": total_balance,
+            "by_type": by_type,
+        },
+        "accounts": accounts,
+    }
+
+
 # ---------------------------------------------------------------------------
 # MCP Tools
 # ---------------------------------------------------------------------------
@@ -449,6 +499,72 @@ def fonds_euro() -> list:
     session = _require_session()
     raw = get_user_fonds_euro(session)
     return _simplify_fonds_euro(raw)
+
+
+@mcp.tool
+def holdings_accounts() -> dict:
+    """
+    Get all holdings accounts from Finary (checking, savings, credit cards, loans, etc.).
+
+    Returns a simplified summary with:
+    - summary: total_accounts, total_balance, breakdown by account type
+    - accounts: list of all accounts with name, institution, type, balance, currency
+
+    This endpoint includes ALL account types:
+    - Banking: checking, savings (Livret A, LDDS), joint accounts
+    - Credit: credit cards, loans
+    - Investment: PEA, Assurance Vie, Compte-Titres (balance only, no securities detail)
+    - Other: crypto accounts, real estate, crowdlending
+
+    Note: For detailed investment securities (ISIN, quantities, P&L), use the investments() tool.
+    """
+    session = _require_session()
+    raw = get_holdings_accounts(session)
+    return _simplify_holdings_accounts(raw)
+
+
+@mcp.tool
+def portfolio() -> dict:
+    """
+    Get the complete portfolio overview from all Finary endpoints.
+
+    Returns a comprehensive summary combining:
+    - holdings_accounts: all accounts (checking, savings, investments, loans, etc.)
+    - investments: detailed investment securities with P&L
+    - cryptos: cryptocurrency holdings
+    - real_estates: real estate properties
+    - scpis: SCPI holdings
+    - fonds_euro: euro fund holdings
+
+    Use this for a complete financial picture. For specific asset classes, use individual tools.
+    """
+    session = _require_session()
+
+    # Fetch all data in parallel would be ideal, but for simplicity we'll do sequential
+    holdings = _simplify_holdings_accounts(get_holdings_accounts(session))
+    invs = _simplify_investments(get_portfolio_investments(session))
+    cryptos_data = _simplify_cryptos(get_portfolio_cryptos(session))
+    re_data = _simplify_real_estates(get_user_real_estates(session))
+    scpis_data = _simplify_scpis(get_user_scpis(session))
+    fonds_data = _simplify_fonds_euro(get_user_fonds_euro(session))
+
+    # Build summary
+    total_value = holdings.get("summary", {}).get("total_balance", 0)
+
+    return {
+        "summary": {
+            "total_accounts": holdings.get("summary", {}).get("total_accounts", 0),
+            "total_value": total_value,
+            "investment_value": invs.get("total", {}).get("amount", 0),
+            "crypto_value": cryptos_data.get("total", {}).get("amount", 0),
+        },
+        "holdings_accounts": holdings,
+        "investments": invs,
+        "cryptos": cryptos_data,
+        "real_estates": re_data,
+        "scpis": scpis_data,
+        "fonds_euro": fonds_data,
+    }
 
 
 # ---------------------------------------------------------------------------
